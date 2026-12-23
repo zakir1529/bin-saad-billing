@@ -21,6 +21,11 @@ let lastReport = 'none';
 
 const settings = () => service.getSettings();
 const EXTRA = {
+  printReturn(id) {
+    service.getReturn(id);
+    printed.push({ ret: id });
+    return { printed: true };
+  },
   printBill(id) {
     const bill = service.getBill(id);
     if (failPrint) throw Object.assign(new Error('The printer did not print: printer is offline'), { userError: true });

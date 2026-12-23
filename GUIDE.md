@@ -124,3 +124,11 @@ Tested by the developer's tools (all passing):
 - **Kurta / Waistcoat** items have sizes S, M, L, XL; Checkout shows one card with a size dropdown ("Only 5 left" at 7 or fewer, "Out of Stock" at 0). Suits and shawls have no size.
 - **Ledger** shows stock by category (Suits, Kurtas, Waistcoats, Shawls) with pieces and worth, and a total.
 - **Email (Settings > Email):** set the owner email, a sender Gmail and its 16-letter app password once. Then: forgotten password can be reset by a 6-digit emailed code (works once, 10 minutes, blocked 15 minutes after 5 wrong tries), the day's sales PDF is emailed each night, and an optional compressed data copy. The app password is locked by Windows and never shown again. Without internet, email waits and billing is not affected.
+
+## Returns and exchanges (new)
+- Open the **Returns** tab (or open a bill and press **Return / Exchange**).
+- Choose the pieces coming back, the reason, and "Money back" or "Exchange". The owner password or PIN approves it (staff can start it, only the owner approves).
+- The customer gets back what they really paid (a bill discount is shared fairly). If the bill still had udhaar, that is reduced first.
+- Cloth goes back into stock unless "Put the cloth back in stock" is unticked.
+- The bill is never edited: it shows a "Returned" tag and its return history. Daily/monthly sales and profit are reduced on the day of the return.
+- There is no "exchange within N days" line on the bill any more, and no day limit.

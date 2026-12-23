@@ -51,9 +51,12 @@ function buildReceiptHtml(bill, settings, opts = {}) {
   const isCash = String(bill.method).toLowerCase() === 'cash';
   const due = bill.due || 0; // udhaar is kept in the program's own khata and is never printed on the receipt
   const count = bill.lines.reduce((n, l) => n + l.qty, 0);
+  const exch = bill.exchangeCredit > 0
+    ? `<div class="pay">${row('Exchange credit' + (bill.exchangeOfInvoice ? ' (' + esc(bill.exchangeOfInvoice) + ')' : '') + ':', '-' + rs(bill.exchangeCredit))}${row('<b>TO PAY:</b>', '<b>' + rs(bill.total - bill.exchangeCredit) + '</b>')}</div><div class="dash"></div>`
+    : '';
   const payBlock = due > 0
     ? ''
-    : `<div class="pay">${row('PAYMENT MODE:', '<b>' + esc(String(bill.method).toUpperCase()) + '</b>')}${isCash ? row('Received', rs(bill.received), 'small') + row('Change', rs(bill.change), 'small') : ''}</div><div class="dash"></div>`;
+    : exch + `<div class="pay">${row('PAYMENT MODE:', '<b>' + esc(String(bill.method).toUpperCase()) + '</b>')}${isCash ? row('Received', rs(bill.received), 'small') + row('Change', rs(bill.change), 'small') : ''}</div><div class="dash"></div>`;
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>Bill ${bill.no}</title><style>
 @page { margin: 0; }
@@ -153,4 +156,45 @@ function sampleBill(now = new Date()) {
   };
 }
 
-module.exports = { buildReceiptHtml, sampleBill, formatWhen };
+// The slip handed to a customer for a return or exchange (record = a return record from the service).
+function buildReturnSlipHtml(rec, settings, opts = {}) {
+  const narrow = settings.paperWidthMm === 58;
+  const width = narrow ? 44 : 68;
+  const shift = Number(settings.receiptOffsetMm) || 0;
+  const row = (l, r) => `<div class="row"><span>${l}</span><span>${r}</span></div>`;
+  const items = rec.lines.map((l) => `<div class="item"><div class="q">${l.qty}</div><div class="n"><b>${esc(l.name)}</b></div><div class="p">${rs(l.amount)}</div></div>`).join('');
+  const title = rec.type === 'exchange' ? 'EXCHANGE' : 'RETURN';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(rec.ref)}</title><style>
+@page { margin: 0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body { width: ${width}mm; margin: 0 auto; position: relative; left: ${shift}mm; padding: 3mm 1.5mm 6mm; font-family: "Segoe UI", Arial, sans-serif; font-size: 12px; line-height: 1.35; color: #000; }
+.center { text-align: center; }
+.shop { font-size: ${narrow ? 16 : 20}px; font-weight: 700; letter-spacing: 2px; }
+.title { text-align: center; font-weight: 800; font-size: 14px; border: 2px solid #000; padding: 2px 0; margin: 6px 0; letter-spacing: 4px; }
+.row { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; }
+.row > span:last-child { text-align: right; white-space: nowrap; }
+.item { display: grid; grid-template-columns: ${narrow ? 22 : 28}px 1fr auto; gap: 6px; padding: 4px 0; border-bottom: 1px dotted #000; }
+.item .p { font-weight: 600; white-space: nowrap; }
+.dash { border-top: 1px dashed #000; margin: 5px 0; }
+.big { display: flex; justify-content: space-between; font-weight: 800; font-size: ${narrow ? 14 : 17}px; padding: 3px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; margin-top: 4px; }
+</style></head><body>
+<div class="center"><div class="shop">${esc(String(settings.shopName).toUpperCase())}</div>${settings.phone ? `<div style="font-size:11px">${esc(settings.phone)}</div>` : ''}</div>
+<div class="title">${title}</div>
+${row('SLIP:', '<b>' + esc(rec.ref) + '</b>')}
+${row('DATE:', dateOnly(rec.createdAt) + ', ' + timeOnly(rec.createdAt))}
+${row('FOR BILL:', esc(rec.invoice))}
+${rec.newInvoice ? row('NEW BILL:', esc(rec.newInvoice)) : ''}
+<div class="dash"></div>
+${items}
+<div class="big"><span>RETURN VALUE:</span><span>${rs(rec.value)}</span></div>
+${rec.credit > 0 ? row('Used for new goods:', rs(rec.credit)) : ''}
+${rec.toUdhaar > 0 ? row('Taken off balance:', rs(rec.toUdhaar)) : ''}
+${rec.cashOut > 0 ? row('Money given back (' + esc(rec.method) + '):', '<b>' + rs(rec.cashOut) + '</b>') : ''}
+<div class="dash"></div>
+<div class="center" style="font-size:11px">Reason: ${esc(rec.reason)}</div>
+<div class="center" style="margin-top:6px;font-weight:600;letter-spacing:1px">${esc((settings.footer || 'Thank you').toUpperCase())}</div>
+</body></html>`;
+}
+
+module.exports = { buildReceiptHtml, buildReturnSlipHtml, sampleBill, formatWhen };

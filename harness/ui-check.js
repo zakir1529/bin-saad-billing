@@ -369,6 +369,33 @@ const check = (name, ok, extra) => { results.push({ name, ok: !!ok, extra: ok ? 
   await page.waitForTimeout(600);
   check('staff to owner needs the password and works with it', (await page.locator('.nav').innerText()).includes('Settings'), '');
 
+  // ----- returns and exchanges -----
+  await nav('bills');
+  await page.selectOption('#bst', 'paid');
+  await page.waitForTimeout(500);
+  await page.click('tr[data-act=pickBill]');
+  await page.waitForTimeout(300);
+  check('bill detail has a Return / Exchange button', !!(await page.$('[data-act=returnStart]')), '');
+  await page.click('[data-act=returnStart]');
+  await page.waitForSelector('.dialog.xl');
+  await shot('20-return-wizard');
+  check('return wizard opens with items and reasons', /what is coming back/i.test(await text('.dialog.xl')) && (await text('.dialog.xl')).includes('Size problem'), '');
+  await page.click('[data-act=retReason][data-v="Size problem"]');
+  await page.click('[data-act=retSubmit]');
+  check('owner approval is required', (await text('.dialog.xl .err')).toLowerCase().includes('owner'), await text('.dialog.xl .err'));
+  await page.fill('#r-secret', 'owner1234');
+  await page.click('[data-act=retSubmit]');
+  await page.waitForSelector('[data-act=retDone]');
+  check('return saved as RET-0001', (await text('.dialog')).includes('RET-0001'), await text('.dialog'));
+  await shot('21-return-done');
+  await page.click('[data-act=retDone]');
+  check('bill list shows a Returned tag', /returned/i.test(await text('tbody')), '');
+  await nav('returns');
+  await shot('22-returns-tab');
+  check('Returns tab lists RET-0001', (await text('tbody')).includes('RET-0001'), await text('tbody'));
+  await page.click('tr[data-act=pickReturn]');
+  check('return detail shows reason', (await text('.billcard')).includes('Size problem'), '');
+
   const p2 = await browser.newPage({ viewport: { width: 380, height: 700 } });
   await p2.goto(BASE + '/__printed?n=0');
   await p2.screenshot({ path: `${OUT}/14-receipt-80mm.png`, fullPage: true });

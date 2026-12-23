@@ -10,7 +10,7 @@ const PUBLIC_METHODS = [
   'listSuits', 'saveSuit', 'importSuits', 'createBill', 'getBill', 'searchBills', 'cancelBill',
   'dailyReport', 'monthlyReport', 'verifyPassword', 'listUsers', 'saveUser', 'changePassword', 'auditLog',
   'profitReport', 'listUdhaar', 'udhaarCustomer', 'receiveUdhaar',
-  'addStock', 'importStock', 'listStockLog', 'saveSuitSizes', 'listAccounts', 'switchAccount', 'saveEmailSettings', 'emailStatus', 'setPin', 'removePin', 'resetWithPin', 'resetWithEmailCode', 'setBasePrice', 'deleteSuit', 'dashboard', 'ledger', 'rangeReport', 'createRecoveryCode', 'recoveryInfo', 'resetWithRecovery',
+  'addStock', 'importStock', 'listStockLog', 'saveSuitSizes', 'listAccounts', 'switchAccount', 'saveEmailSettings', 'emailStatus', 'setPin', 'removePin', 'resetWithPin', 'resetWithEmailCode', 'setBasePrice', 'deleteSuit', 'dashboard', 'ledger', 'rangeReport', 'returnableBill', 'createReturn', 'listReturns', 'getReturn', 'createRecoveryCode', 'recoveryInfo', 'resetWithRecovery',
 ];
 
 const SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
@@ -159,6 +159,7 @@ class Service {
       delete c.profit;
       for (const l of c.lines) delete l.cost;
     }
+    this._addReturnInfo(c);
     return c;
   }
   _audit(user, action, detail) {
@@ -674,6 +675,11 @@ class Service {
 
   // ---------- bills ----------
   createBill(input = {}) {
+    return this._makeBill(input, {});
+  }
+
+  // extra (never reachable from the screens): { credit, exchangeOf, inTx(d, bill) } for exchanges.
+  _makeBill(input, extra) {
     const user = this._requireUser();
     const settings = this.d.settings;
     const uid = String(input.uid || '');
@@ -727,7 +733,25 @@ class Service {
     let due = 0;
     let change = 0;
     const blank = input.received === undefined || input.received === '' || input.received === null;
-    if (input.credit) {
+    const credit = extra.exchangeOf ? Math.min(extra.credit || 0, t.total) : 0;
+    const payable = t.total - credit;
+    if (extra.exchangeOf) {
+      // Exchange: the returned goods pay for part (or all) of the new goods.
+      if (payable === 0) { method = 'Exchange'; received = 0; paid = 0; } else {
+        const isCash = method.toLowerCase() === 'cash';
+        if (!settings.paymentMethods.includes(method)) throw new UserError('Choose how the customer is paying the difference.');
+        received = blank ? null : Number(input.received);
+        if (received === null) {
+          if (isCash) throw new UserError('Enter the amount received.');
+          received = payable;
+        }
+        if (!isRupees(received)) throw new UserError('Amount received must be a whole number of rupees.');
+        if (received < payable) throw new UserError('The amount received is less than what the customer has to pay.');
+        if (!isCash && received !== payable) throw new UserError('For ' + method + ' the amount received must equal the difference.');
+        change = received - payable;
+        paid = payable;
+      }
+    } else if (input.credit) {
       // Udhaar: the customer pays part (or nothing) now and owes the rest.
       if (!customerName) throw new UserError('Udhaar needs the customer name.');
       if (phoneKey(customerPhone).length < 7) throw new UserError('Udhaar needs the customer phone number.');
@@ -783,6 +807,7 @@ class Service {
         status: 'paid',
         printCount: 0,
       };
+      if (extra.exchangeOf) { bill.exchangeCredit = credit; bill.exchangeOf = extra.exchangeOf; }
       d.bills.push(bill);
       for (const l of lineRows) {
         const suit = d.suits.find((x) => x.id === l.suitId);
@@ -792,6 +817,7 @@ class Service {
         }
       }
       this._audit(user, 'bill', `#${formatBillNo(no)} total ${t.total}` + (t.discount ? ` discount ${t.discount}` : '') + (due ? ` udhaar ${due} (${customerName})` : ''));
+      if (extra.inTx) extra.inTx(d, bill);
       return { bill: this._view(bill), duplicate: false };
     });
   }
@@ -817,6 +843,9 @@ class Service {
     const b = this.d.bills.find((x) => x.id === id);
     if (!b) throw new UserError('Bill not found.');
     if (b.status === 'cancelled') throw new UserError('This bill is already cancelled.');
+    if ((this.d.returns || []).some((r) => r.billId === b.id) || (this.d.returns || []).some((r) => r.newBillId === b.id)) {
+      throw new UserError('This bill has a return or exchange on it, so it cannot be cancelled.');
+    }
     const why = String(reason || '').trim();
     if (why.length < 3) throw new UserError('Write the reason for cancelling.');
     if (dueOf(b) > 0 && this._balanceOf(b.customerKey) - dueOf(b) < 0) {
@@ -867,7 +896,7 @@ class Service {
   }
 
   // ---------- reports (owner only) ----------
-  _sum(bills) {
+  _sum(bills, rets = []) {
     const byMethod = {};
     let sales = 0;
     let discounts = 0;
@@ -878,7 +907,9 @@ class Service {
       udhaarGiven += dueOf(b);
       if (paidOf(b) > 0) byMethod[b.method] = (byMethod[b.method] || 0) + paidOf(b);
     }
-    return { sales, bills: bills.length, discounts, byMethod, udhaarGiven };
+    const rt = this._retTotals(rets);
+    for (const [m, v] of Object.entries(rt.byMethod)) byMethod[m] = (byMethod[m] || 0) - v;
+    return { sales: sales - rt.value, bills: bills.length, discounts, byMethod, udhaarGiven, returns: { count: rt.count, value: rt.value, cashOut: rt.cashOut } };
   }
 
   // Sales between two dates, both included (for example 28 to 30 October). Owner only.
@@ -888,14 +919,15 @@ class Service {
     if (!re.test(String(from)) || !re.test(String(to))) throw new UserError('Pick both dates.');
     if (from > to) throw new UserError('The first date must not be after the last date.');
     const days = [];
-    const totals = { sales: 0, bills: 0, discounts: 0, cancelled: 0, udhaarGiven: 0, udhaarCollected: 0, byMethod: {} };
+    const totals = { sales: 0, bills: 0, discounts: 0, cancelled: 0, udhaarGiven: 0, udhaarCollected: 0, byMethod: {}, returns: { count: 0, value: 0, cashOut: 0 } };
     const dt = new Date(from + 'T12:00:00');
     for (let i = 0; i < 400; i++) {
       const key = dateKeyOf(dt);
       if (key > to) break;
       const r = this.dailyReport(key);
-      if (r.bills || r.cancelled || r.udhaarCollected) {
-        days.push({ dateKey: key, sales: r.sales, bills: r.bills, discounts: r.discounts, cancelled: r.cancelled, udhaarGiven: r.udhaarGiven || 0, udhaarCollected: r.udhaarCollected });
+      if (r.bills || r.cancelled || r.udhaarCollected || r.returns.count) {
+        days.push({ dateKey: key, sales: r.sales, bills: r.bills, discounts: r.discounts, cancelled: r.cancelled, udhaarGiven: r.udhaarGiven || 0, udhaarCollected: r.udhaarCollected, returns: r.returns });
+        for (const k of ['count', 'value', 'cashOut']) totals.returns[k] += r.returns[k];
         for (const k of ['sales', 'bills', 'discounts', 'cancelled', 'udhaarGiven', 'udhaarCollected']) totals[k] += (k === 'udhaarGiven' ? (r.udhaarGiven || 0) : r[k]);
         for (const [m, v] of Object.entries(r.byMethod)) totals.byMethod[m] = (totals.byMethod[m] || 0) + v;
       }
@@ -910,16 +942,18 @@ class Service {
     const key = dateKey || dateKeyOf(this.now());
     const day = this.d.bills.filter((b) => b.dateKey === key);
     const paid = day.filter((b) => b.status === 'paid');
-    const sum = this._sum(paid);
+    const dayRets = this._retsWhere((k) => k === key);
+    const sum = this._sum(paid, dayRets);
     // Udhaar money that came in today counts as money received, though not as new sales.
     let udhaarCollected = 0;
     for (const p of this.d.payments) {
-      if (p.dateKey !== key) continue;
+      if (p.dateKey !== key || p.kind === 'return') continue;
       udhaarCollected += p.amount;
       sum.byMethod[p.method] = (sum.byMethod[p.method] || 0) + p.amount;
     }
-    const payments = this.d.payments.filter((p) => p.dateKey === key).map((p) => ({ at: p.at, name: p.customerName, amount: p.amount, method: p.method }));
-    return { dateKey: key, ...sum, udhaarCollected, payments, cancelled: day.length - paid.length };
+    const payments = this.d.payments.filter((p) => p.dateKey === key && p.kind !== 'return').map((p) => ({ at: p.at, name: p.customerName, amount: p.amount, method: p.method }));
+    const returnList = dayRets.map((r) => ({ at: r.createdAt, ref: r.ref, type: r.type, invoice: r.invoice, name: r.customerName, value: r.value, cashOut: r.cashOut, method: r.method }));
+    return { dateKey: key, ...sum, udhaarCollected, payments, returnList, cancelled: day.length - paid.length };
   }
 
   monthlyReport(ym) {
@@ -945,10 +979,16 @@ class Service {
         suits.set(l.name, s);
       }
     }
-    const prev = this._sum(inMonth(prevKey));
+    const retsIn = (k) => this._retsWhere((dk) => dk.startsWith(k + '-'));
+    for (const r of retsIn(key)) {
+      const dd = days.get(r.dateKey) || { dateKey: r.dateKey, sales: 0, bills: 0 };
+      dd.sales -= r.value;
+      days.set(r.dateKey, dd);
+    }
+    const prev = this._sum(inMonth(prevKey), retsIn(prevKey));
     return {
       ym: key,
-      ...this._sum(bills),
+      ...this._sum(bills, retsIn(key)),
       byDay: [...days.values()].sort((a, b) => (a.dateKey < b.dateKey ? -1 : 1)),
       topSuits: [...suits.values()].sort((a, b) => b.qty - a.qty || b.amount - a.amount).slice(0, 10),
       prev: { ym: prevKey, sales: prev.sales, bills: prev.bills },
@@ -1138,7 +1178,8 @@ class Service {
     const y = new Date(now.getTime()); y.setDate(y.getDate() - 1);
     const yest = dateKeyOf(y);
     const paid = this.d.bills.filter((b) => b.status === 'paid');
-    const sum = (k) => paid.filter((b) => b.dateKey === k).reduce((n, b) => n + b.total, 0);
+    const retV = (pred) => this._retsWhere(pred).reduce((n, r) => n + r.value, 0);
+    const sum = (k) => paid.filter((b) => b.dateKey === k).reduce((n, b) => n + b.total, 0) - retV((dk) => dk === k);
     let atCost = 0; let atPrice = 0; let pieces = 0; let uncosted = 0;
     const cats = new Map(CATEGORIES.map((n) => [n, { name: n, pieces: 0, atPrice: 0 }]));
     for (const x of this.d.suits) {
@@ -1153,7 +1194,7 @@ class Service {
     for (const b of paid.filter((q) => q.dateKey === today)) for (const l of b.lines) sold.set(l.name, (sold.get(l.name) || 0) + l.qty);
     const top = [...sold.entries()].sort((a, b) => b[1] - a[1])[0];
     return {
-      today: sum(today), yesterday: sum(yest), lifetime: paid.reduce((n, b) => n + b.total, 0), bills: paid.length,
+      today: sum(today), yesterday: sum(yest), lifetime: paid.reduce((n, b) => n + b.total, 0) - retV(() => true), bills: paid.length,
       stock: { pieces, atCost, atPrice, uncosted, byCategory: CATEGORIES.map((n) => cats.get(n)) },
       topToday: top ? { name: top[0], qty: top[1] } : null,
     };
@@ -1202,7 +1243,7 @@ class Service {
   // ---------- profit (owner only) ----------
   // Profit = what the customer paid for the bill (after any discount) minus what the suits cost the shop.
   // A bill where some suit had no cost price entered is left out and counted as "unknown".
-  _profitTotals(bills) {
+  _profitTotals(bills, rets = []) {
     let sales = 0;
     let cost = 0;
     let discounts = 0;
@@ -1217,6 +1258,11 @@ class Service {
       sales += b.total;
       cost += b.costTotal;
       discounts += b.discount;
+    }
+    for (const r of rets) {
+      if (r.costBack === null || r.costBack === undefined) continue;
+      sales -= r.value;
+      cost -= r.costBack;
     }
     return { sales, cost, profit: sales - cost, discounts, known, unknown };
   }
@@ -1237,8 +1283,10 @@ class Service {
       prevKey = m === 1 ? `${y - 1}-12` : `${y}-${pad2(m - 1)}`;
     }
     const inMonth = (k) => this.d.bills.filter((b) => b.status === 'paid' && (k.length === 10 ? b.dateKey === k : b.dateKey.startsWith(k + '-')));
+    const retsIn = (k) => this._retsWhere((dk) => (k.length === 10 ? dk === k : dk.startsWith(k + '-')));
+    const rets = retsIn(key);
     const bills = inMonth(key);
-    const totals = this._profitTotals(bills);
+    const totals = this._profitTotals(bills, rets);
     const groupOf = new Map(this.d.suits.map((x) => [x.id, categoryOf(x.group)]));
     const cats = new Map();
     for (const b of bills) {
@@ -1247,6 +1295,15 @@ class Service {
         const g = groupOf.get(l.suitId) || 'Other';
         const x = cats.get(g) || { name: g, qty: 0, sales: 0, cost: 0 };
         x.qty += l.qty; x.sales += l.amount; x.cost += l.cost * l.qty;
+        cats.set(g, x);
+      }
+    }
+    for (const r of rets) {
+      if (r.costBack === null || r.costBack === undefined) continue;
+      for (const l of r.lines) {
+        const g = groupOf.get(l.suitId) || 'Other';
+        const x = cats.get(g) || { name: g, qty: 0, sales: 0, cost: 0 };
+        x.qty -= l.qty; x.sales -= l.amount; x.cost -= l.costBack;
         cats.set(g, x);
       }
     }
@@ -1266,14 +1323,23 @@ class Service {
         suits.set(l.name, x);
       }
     }
+    for (const r of rets) {
+      if (!days.has(r.dateKey)) days.set(r.dateKey, { dateKey: r.dateKey, bills: [] });
+      for (const l of r.lines) {
+        if (r.costBack === null || r.costBack === undefined) continue;
+        const x = suits.get(l.name) || { name: l.name, qty: 0, sales: 0, cost: 0 };
+        x.qty -= l.qty; x.sales -= l.amount; x.cost -= l.costBack;
+        suits.set(l.name, x);
+      }
+    }
     const byDay = [...days.values()]
-      .map((dd) => ({ dateKey: dd.dateKey, ...this._profitTotals(dd.bills) }))
+      .map((dd) => ({ dateKey: dd.dateKey, ...this._profitTotals(dd.bills, rets.filter((r) => r.dateKey === dd.dateKey)) }))
       .sort((a, b) => (a.dateKey < b.dateKey ? -1 : 1));
     const bySuit = [...suits.values()]
       .map((x) => ({ ...x, profit: x.sales - x.cost }))
       .sort((a, b) => b.profit - a.profit);
     const missingCost = this.d.suits.filter((x) => x.active && (x.cost === null || x.cost === undefined)).map((x) => x.name).sort();
-    const prev = this._profitTotals(inMonth(prevKey));
+    const prev = this._profitTotals(inMonth(prevKey), retsIn(prevKey));
     return { ym: key, isDay, ...totals, byDay, bySuit, byCategory, missingCost, prev: { ym: prevKey, profit: prev.profit, known: prev.known } };
   }
 
@@ -1369,5 +1435,7 @@ class Service {
     return clone(this.d.audit.slice(-Math.min(Number(limit) || 200, 1000)).reverse());
   }
 }
+
+require('./returns').install(Service, { UserError, clone, dateKeyOf, formatBillNo, isRupees, paidOf, dueOf, categoryOf });
 
 module.exports = { Service, parseSuitLines, formatBillNo, invoiceOf, dateKeyOf, PUBLIC_METHODS };

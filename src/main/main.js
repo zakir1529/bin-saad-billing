@@ -7,7 +7,7 @@ const fs = require('fs');
 const { Store } = require('../core/store');
 const { Service, formatBillNo } = require('../core/service');
 const { UserError } = require('../core/errors');
-const { buildReceiptHtml, sampleBill } = require('../core/receipt');
+const { buildReceiptHtml, buildReturnSlipHtml, sampleBill } = require('../core/receipt');
 const { buildDayReportHtml, buildRangeReportHtml } = require('../core/report');
 const { sendMail, gzip } = require('./smtp');
 
@@ -17,7 +17,7 @@ let service = null;
 let lastBackup = { ok: null, at: null, error: '', target: '' };
 let backupTimer = null;
 
-const MUTATING = new Set(['createBill', 'cancelBill', 'saveSuit', 'importSuits', 'saveUser', 'saveSettings', 'setupOwner', 'changePassword', 'setPin', 'removePin', 'resetWithPin', 'receiveUdhaar', 'addStock', 'importStock', 'createRecoveryCode', 'resetWithRecovery', 'clearTestData', 'clearTestBefore', 'startRealSales', 'saveSuitSizes', 'setBasePrice', 'deleteSuit', 'saveEmailSettings', 'resetWithEmailCode', 'switchAccount']);
+const MUTATING = new Set(['createBill', 'createReturn', 'cancelBill', 'saveSuit', 'importSuits', 'saveUser', 'saveSettings', 'setupOwner', 'changePassword', 'setPin', 'removePin', 'resetWithPin', 'receiveUdhaar', 'addStock', 'importStock', 'createRecoveryCode', 'resetWithRecovery', 'clearTestData', 'clearTestBefore', 'startRealSales', 'saveSuitSizes', 'setBasePrice', 'deleteSuit', 'saveEmailSettings', 'resetWithEmailCode', 'switchAccount']);
 
 // ---------- a small log file, and nothing is allowed to crash the program ----------
 function logLine(text) {
@@ -302,6 +302,12 @@ const EXTRA = {
     if (bill.status === 'cancelled') throw new UserError('A cancelled bill cannot be printed.');
     await printHtml(html);
     service.markPrinted(id);
+    return { printed: true };
+  },
+
+  async printReturn(id) {
+    const rec = service.getReturn(id);
+    await printHtml(buildReturnSlipHtml(rec, service.getSettings()));
     return { printed: true };
   },
 

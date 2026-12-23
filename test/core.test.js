@@ -377,7 +377,7 @@ test('receipt shows the discount line under the items, and DUPLICATE only on rep
   assert.ok(first.includes('INVOICE:') && first.includes('BS-0001'));
   assert.ok(first.includes('SOLD TO:') && first.includes('Walk-in Customer'));
   assert.ok(first.includes('1 ITEM SOLD'));
-  assert.ok(first.includes('Exchange possible within 3 days with receipt.'));
+  assert.ok(!first.includes('Exchange possible within'));
   assert.ok(!/@/.test(first.replace(/<style[\s\S]*?<\/style>/, ''))); // no email on the receipt
   assert.ok(first.includes('Change'));
   assert.ok(!first.includes('Imran')); // the customer's name is kept in the records but not printed
@@ -1053,4 +1053,106 @@ test('PIN: works like a password for login and confirmations, is limited, and ca
   assert.throws(() => ctx.svc.login('owner', 'owner1234'), /Wrong/);
   ctx.svc.removePin('brandnew1');
   assert.equal(ctx.svc.status().hasPin, false);
+});
+
+// ---------- returns and exchanges ----------
+test('return: discount-aware refund, partial, over-return refused, stock back, owner approval needed', () => {
+  const ctx = setup();
+  const navy = ctx.suits['Navy Blue Suit'];
+  ctx.svc.addStock({ suitId: navy.id, qty: 10 });
+  const b = ctx.svc.createBill(bill(ctx, { lines: [{ suitId: navy.id, qty: 2 }], discount: { type: 'amt', value: 800 }, received: 7200 })).bill; // 8000 - 800
+  const info = ctx.svc.returnableBill(b.id);
+  assert.deepEqual(info.lines[0].refund, [0, 3600, 7200]);
+  const mk = (over) => ({ uid: 'ret-' + Math.random().toString(36).slice(2) + 'xx', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Size problem', refundMethod: 'Cash', secret: 'owner1234', ...over });
+  assert.throws(() => ctx.svc.createReturn(mk({ secret: 'nope' })), /Wrong owner/);
+  assert.throws(() => ctx.svc.createReturn(mk({ items: [{ lineIndex: 0, qty: 3 }] })), /Only 2/);
+  const r1 = ctx.svc.createReturn(mk({}));
+  assert.equal(r1.record.value, 3600);
+  assert.equal(r1.record.cashOut, 3600);
+  assert.equal(r1.record.ref, 'RET-0001');
+  assert.equal(r1.bill.returnState, 'partial');
+  assert.equal(ctx.svc.listSuits().find((x) => x.id === navy.id).stock, 9);
+  const same = mk({}); const a = ctx.svc.createReturn(same); const again = ctx.svc.createReturn(same);
+  assert.equal(again.duplicate, true);
+  assert.equal(a.bill.returnState, 'full');
+  assert.throws(() => ctx.svc.createReturn(mk({})), /Only 0|can still be returned/);
+  assert.equal(ctx.svc.listReturns().records.length, 2);
+  assert.throws(() => ctx.svc.cancelBill(b.id, 'mistake here'), /return or exchange/);
+  // not restocked: stays out of stock
+  ctx.svc.saveSuit({ id: navy.id, name: navy.name, price: 4000, cost: 3000 });
+  const b2 = ctx.svc.createBill(bill(ctx, { received: 4000 })).bill;
+  const before = ctx.svc.listSuits().find((x) => x.id === navy.id).stock;
+  const r = ctx.svc.createReturn({ uid: 'ret-norestock-1', billId: b2.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Damaged', restock: false, refundMethod: 'Cash', secret: 'owner1234' });
+  assert.equal(r.record.costBack, 0);
+  assert.equal(ctx.svc.listSuits().find((x) => x.id === navy.id).stock, before);
+});
+
+test('return: staff can start it but needs the owner password or PIN; reports are net of returns', () => {
+  const ctx = setup();
+  ctx.svc.saveUser({ name: 'Ali', username: 'ali', password: 'ali12345', role: 'staff' });
+  const navy = ctx.suits['Navy Blue Suit'];
+  ctx.svc.setBasePrice && 0;
+  ctx.svc.saveSuit({ id: navy.id, name: navy.name, price: 4000, cost: 3000 });
+  const b = ctx.svc.createBill(bill(ctx, { received: 4000 })).bill;
+  ctx.svc.setPin('owner1234', '482913');
+  ctx.svc.login('ali', 'ali12345');
+  assert.throws(() => ctx.svc.createReturn({ uid: 'ret-staff-001', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Wrong colour', refundMethod: 'Cash', secret: 'ali12345' }), /Wrong owner/);
+  const r = ctx.svc.createReturn({ uid: 'ret-staff-002', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Wrong colour', refundMethod: 'Cash', secret: '482913' });
+  assert.equal(r.record.cashier, 'Ali');
+  assert.equal('costBack' in r.record, false);
+  ctx.svc.login('zakir', 'owner1234');
+  const day = ctx.svc.dailyReport();
+  assert.equal(day.sales, 0);
+  assert.equal(day.returns.value, 4000);
+  assert.equal(day.byMethod.Cash, 0);
+  const p = ctx.svc.profitReport();
+  assert.equal(p.profit, 0);
+  assert.equal(p.sales, 0);
+});
+
+test('exchange: difference both ways, new bill linked, credit line on receipt', () => {
+  const ctx = setup();
+  const navy = ctx.suits['Navy Blue Suit'];
+  const green = ctx.suits['Bottle Green Suit'];
+  const black = ctx.suits['Black Suit'];
+  const b = ctx.svc.createBill(bill(ctx, { received: 4000 })).bill;
+  // customer takes a dearer suit: pays 1200 extra
+  const up = ctx.svc.createReturn({ uid: 'ex-up-0001', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Changed mind', secret: 'owner1234',
+    exchange: { lines: [{ suitId: green.id, qty: 1 }], method: 'Cash', received: 1200 } });
+  assert.equal(up.record.type, 'exchange');
+  assert.equal(up.record.credit, 4000);
+  assert.equal(up.record.cashOut, 0);
+  assert.equal(up.newBill.exchangeCredit, 4000);
+  assert.equal(up.newBill.paid, 1200);
+  assert.equal(up.newBill.exchangeOfInvoice, b.invoice);
+  assert.equal(up.record.newInvoice, up.newBill.invoice);
+  const html = buildReceiptHtml(up.newBill, ctx.svc.getSettings());
+  assert.ok(html.includes('Exchange credit') && html.includes('TO PAY'));
+  assert.throws(() => ctx.svc.createReturn({ uid: 'ex-up-0002', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'again', secret: 'owner1234', exchange: { lines: [{ suitId: green.id, qty: 1 }], method: 'Cash', received: 1200 } }), /Only 0|can still/);
+  // cheaper: customer gets money back
+  const b2 = ctx.svc.createBill(bill(ctx, { lines: [{ suitId: green.id, qty: 1 }], received: 5200 })).bill;
+  const down = ctx.svc.createReturn({ uid: 'ex-dn-0001', billId: b2.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Too costly', refundMethod: 'Cash', secret: 'owner1234',
+    exchange: { lines: [{ suitId: navy.id, qty: 1 }] } });
+  assert.equal(down.record.cashOut, 1200);
+  assert.equal(down.newBill.method, 'Exchange');
+  assert.equal(down.newBill.paid, 0);
+  void black;
+  const day = ctx.svc.dailyReport();
+  assert.equal(day.returns.count, 2);
+  // sales: 4000 + 5200 + 5200 + 4000 - 4000 - 5200 = 9200 ; cash in: 4000+1200+5200+0 -1200 = 9200
+  assert.equal(day.sales, 9200);
+  assert.equal(day.byMethod.Cash, 9200);
+});
+
+test('return on an udhaar bill first reduces what the customer owes', () => {
+  const ctx = setup();
+  const navy = ctx.suits['Navy Blue Suit'];
+  const b = ctx.svc.createBill(bill(ctx, { credit: true, customerName: 'Imran', customerPhone: '03001234567', received: 1000 })).bill; // owes 3000
+  const info = ctx.svc.returnableBill(b.id);
+  assert.equal(info.udhaarRoom, 3000);
+  const r = ctx.svc.createReturn({ uid: 'ret-udh-0001', billId: b.id, items: [{ lineIndex: 0, qty: 1 }], reason: 'Not fitting', refundMethod: 'Cash', secret: 'owner1234' });
+  assert.equal(r.record.toUdhaar, 3000);
+  assert.equal(r.record.cashOut, 1000);
+  assert.equal(ctx.svc.listUdhaar().customers.length, 0);
+  void navy;
 });

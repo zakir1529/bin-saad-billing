@@ -54,6 +54,7 @@
   const S = {
     status: null, user: null, settings: null, suits: [],
     view: 'billing', search: '', group: 'All', bill: null, saving: false, done: null,
+    ret: { text: '', list: null, summary: null, sel: null, find: '', found: null },
     bills: { text: '', from: '', to: '', state: '', list: null, sel: null, preview: null },
     prices: { q: '', all: [], open: {} },
     udhaar: { q: '', list: null, sel: null, detail: null, pay: null, busy: false },
@@ -287,6 +288,7 @@
       if (view === 'dashboard') S.dash = await call('dashboard');
       if (view === 'ledger' && S.reveal.on) await loadLedger();
       if (view === 'bills') await loadBills();
+      if (view === 'returns') await loadReturns();
       if (view === 'inventory') {
         await reloadSuits();
         if (S.user.role === 'owner') S.stock.log = await call('listStockLog', 30);
@@ -409,7 +411,7 @@
       </div></div></div>`;
   }
 
-  const TITLES = { dashboard: 'Dashboard', ledger: 'Ledger', billing: 'Checkout', inventory: 'Inventory', bills: 'Bills', udhaar: 'Udhaar', profit: 'Analytics', sales: 'Sales', settings: 'Settings' };
+  const TITLES = { dashboard: 'Dashboard', ledger: 'Ledger', billing: 'Checkout', inventory: 'Inventory', bills: 'Bills', returns: 'Returns', udhaar: 'Udhaar', profit: 'Analytics', sales: 'Sales', settings: 'Settings' };
 
   const SIZED = ['Kurtas', 'Waistcoats', 'Dress Coats'];
   const svgI = (d) => `<svg class="ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -420,6 +422,7 @@
     billing: '<path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h8.2a1.5 1.5 0 0 0 1.5-1.1L20.5 8H6"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/>',
     inventory: '<path d="M21 8 12 3 3 8l9 5 9-5Z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
     bills: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/>',
+    returns: '<path d="M9 7H5V3"/><path d="M5 7a8 8 0 1 1-1.4 5.5"/><path d="M10 12h5"/>',
     udhaar: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M17 8v6M14.5 11h5"/>',
     profit: '<path d="M3 20h18"/><path d="M5 16l4-5 4 3 6-8"/><path d="M15 6h4v4"/>',
     ledger: '<path d="M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2V3Z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
@@ -430,7 +433,7 @@
 
   function shell(content) {
     const owner = S.user.role === 'owner';
-    const items = [['dashboard', 'Dashboard'], ['billing', 'Checkout'], ['inventory', 'Inventory'], ['bills', 'Bills']];
+    const items = [['dashboard', 'Dashboard'], ['billing', 'Checkout'], ['inventory', 'Inventory'], ['bills', 'Bills'], ['returns', 'Returns']];
     if (owner) items.push(['udhaar', 'Udhaar'], ['profit', 'Analytics'], ['ledger', 'Ledger'], ['sales', 'Sales'], ['settings', 'Settings']);
     const backupWarn = false;
     return `<div class="shell">
@@ -632,7 +635,7 @@
       <td class="num"><b class="inv">${esc(b.invoice || pad4(b.no))}</b></td><td class="num">${when(b.createdAt)}</td>
       <td>${esc(b.customerName || '')} <span class="muted small">${esc(b.customerPhone || '')}</span></td>
       <td class="right num"><b>${money(b.total)}</b></td><td><span class="mpill">${esc(b.method)}</span></td>
-      <td>${b.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : ''}${b.status !== 'cancelled' && b.due > 0 ? '<span class="pill off">Udhaar</span>' : ''}</td></tr>`).join('');
+      <td>${b.returnState === 'full' ? '<span class="pill ret">Returned</span> ' : b.returnState === 'partial' ? '<span class="pill ret">Part returned</span> ' : ''}${b.exchangeOf ? '<span class="pill exc">Exchange</span> ' : ''}${b.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : ''}${b.status !== 'cancelled' && b.due > 0 ? '<span class="pill off">Udhaar</span>' : ''}</td></tr>`).join('');
     const sel = f.sel && (f.list || []).find((b) => b.id === f.sel);
     return `<div class="split">
       <div>
@@ -656,7 +659,7 @@
     return `<div class="card billcard">
       <div class="row between"><h2>Bill ${esc(b.invoice || pad4(b.no))}</h2>${b.status === 'cancelled' ? '<span class="pill bad">Cancelled</span>' : '<span class="pill ok">Paid</span>'}</div>
       <div class="muted small" style="margin:4px 0 10px">${when(b.createdAt)} &middot; ${esc(b.cashier)}${b.customerName ? ' &middot; ' + esc(b.customerName) : ''}${b.customerPhone ? ' ' + esc(b.customerPhone) : ''}</div>
-      <table>${b.lines.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${l.qty} x ${money(l.price)}</div></td><td class="right num">${money(l.amount)}</td></tr>`).join('')}</table>
+      <table>${b.lines.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${l.qty} x ${money(l.price)}${l.returned ? ' &middot; ' + l.returned + ' returned' : ''}</div></td><td class="right num">${money(l.amount)}</td></tr>`).join('')}</table>
       <div style="margin-top:8px">
         <div class="sum"><span class="muted">Subtotal</span><span class="num">${money(b.subtotal)}</span></div>
         ${b.discount ? `<div class="sum"><span class="muted">Discount ${b.discountType === 'pct' ? '(' + Number(b.discountValue) + '%)' : ''}</span><span class="num">-${money(b.discount)}</span></div>` : ''}
@@ -665,9 +668,12 @@
           ? `<div class="sum muted"><span>Udhaar</span><span class="num">Paid ${money(b.paid)}, owes ${money(b.due)}</span></div>`
           : `<div class="sum muted"><span>Paid by ${esc(b.method)}</span><span class="num">${isCash(b.method) ? 'Received ' + money(b.received) + ', change ' + money(b.change) : ''}</span></div>`}
         ${owner && b.status === 'paid' && 'profit' in b ? `<div class="sum muted"><span>Profit on this bill</span><span class="num">${b.profit === null ? 'cost not set' : shown(b.profit)}</span></div>` : ''}
+        ${b.exchangeCredit > 0 ? `<div class="sum muted"><span>Credit from ${esc(b.exchangeOfInvoice || 'old bill')}</span><span class="num">-${money(b.exchangeCredit)}</span></div>` : ''}
         ${b.status === 'cancelled' ? `<div class="hint" style="margin-top:8px">Cancelled by ${esc(b.cancelledBy)}: ${esc(b.cancelReason)}</div>` : ''}
       </div>
+      ${b.returns ? `<div class="rsum"><div class="muted small" style="letter-spacing:1px;text-transform:uppercase;font-weight:700">Return history</div>${b.returns.map((r) => `<div class="sum"><span><span class="pill ${r.type === 'exchange' ? 'exc' : 'ret'}">${r.type === 'exchange' ? 'Exchange' : 'Return'}</span> <b>${esc(r.ref)}</b> <span class="muted small">${when(r.createdAt)}${r.newInvoice ? ' &rarr; ' + esc(r.newInvoice) : ''}</span></span><span class="num">${money(r.value)}</span></div>`).join('')}</div>` : ''}
       <div class="row wrap" style="margin-top:12px">
+        ${b.status === 'paid' && b.returnState !== 'full' ? `<button class="btn" data-act="returnStart" data-id="${b.id}">Return / Exchange</button>` : ''}
         ${b.status === 'paid' ? `<button class="btn primary" data-act="reprint" data-id="${b.id}">Reprint (marked duplicate)</button>` : ''}
         <button class="btn" data-act="previewBill" data-id="${b.id}">${S.bills.preview ? 'Hide receipt' : 'Show receipt'}</button>
         <button class="btn" data-act="pdfBill" data-id="${b.id}">Save as PDF</button>
@@ -675,6 +681,121 @@
       </div>
       ${S.bills.preview ? `<div style="margin-top:12px"><iframe class="receipt-frame" sandbox="" srcdoc="${esc(S.bills.preview)}" title="Receipt"></iframe></div>` : ''}
     </div>`;
+  }
+
+  // ----- returns and exchanges -----
+  async function loadReturns() {
+    const r = S.ret;
+    const res = await call('listReturns', { text: r.text, limit: 200 });
+    r.list = res.records; r.summary = res.summary;
+    if (r.sel && !r.list.some((x) => x.id === r.sel)) r.sel = null;
+    render();
+  }
+  let retTimer = null;
+  function loadReturnsSoon() { clearTimeout(retTimer); retTimer = setTimeout(() => safe(loadReturns), 250); }
+
+  function viewReturns() {
+    const r = S.ret;
+    const owner = S.user.role === 'owner';
+    const sm = r.summary || { today: 0, month: 0, exchanges: 0 };
+    const kc = (cls, ic, k, val, sub) => `<div class="kc ${cls}"><div class="kic">${icon(ic)}</div><div class="kk">${k}</div><div class="kv num">${val}</div><div class="ks">${sub}</div></div>`;
+    const rows = (r.list || []).map((x) => `<tr class="click ${r.sel === x.id ? 'sel' : ''}" data-act="pickReturn" data-id="${x.id}">
+      <td class="num"><b class="inv">${esc(x.ref)}</b></td><td class="num">${when(x.createdAt)}</td><td class="num">${esc(x.invoice)}</td>
+      <td>${esc(x.customerName || '')}</td><td><span class="pill ${x.type === 'exchange' ? 'exc' : 'ret'}">${x.type === 'exchange' ? 'Exchange' : 'Return'}</span></td>
+      <td class="right num"><b>${money(x.value)}</b></td></tr>`).join('');
+    const sel = r.sel && (r.list || []).find((x) => x.id === r.sel);
+    const found = (r.found || []).map((b) => `<div class="rline" style="grid-template-columns:1fr auto auto"><span><b class="inv">${esc(b.invoice)}</b> <span class="muted small">${when(b.createdAt)} ${esc(b.customerName || '')}</span></span><span class="num">${money(b.total)}</span>${b.returnState === 'full' ? '<span class="pill ret">All returned</span>' : `<button class="btn primary" data-act="returnStart" data-id="${b.id}">Start</button>`}</div>`).join('');
+    return `<div class="kcards">
+        ${kc('k-coral', 'returns', 'Returns today', sm.today, 'handled today')}
+        ${kc('k-navy', 'bills', 'This month', sm.month, 'returns and exchanges')}
+        ${kc('k-teal', 'billing', 'Exchanges', sm.exchanges, 'all time')}
+        ${owner ? kc('k-rose', 'sales', 'Paid back this month', `<span>${shown(sm.monthCashOut || 0)}</span>`, 'money given to customers') : ''}
+      </div>
+      <div class="card" style="margin-bottom:12px">
+        <h2>Start a return or exchange</h2>
+        <div class="row wrap"><div class="field-wrap" style="min-width:240px"><label class="field" for="rf">Bill number (for example BS-0110 or 110), customer or phone</label><input id="rf" type="text" data-bind="ret.find" data-enter="retFind" value="${esc(r.find)}" placeholder="BS-0110"></div>
+          <button class="btn primary" data-act="retFind">Find bill</button></div>
+        ${r.found ? (found || '<div class="muted" style="margin-top:8px">No paid bill found.</div>') : ''}
+      </div>
+      <div class="split"><div>
+        <div class="card row wrap" style="margin-bottom:12px"><div class="field-wrap"><label class="field" for="rq">Search the records</label><input id="rq" type="text" data-bind="ret.text" data-retq="1" value="${esc(r.text)}" placeholder="RET-0001, BS-0110, customer, reason, suit"></div></div>
+        <div class="card" style="padding:0;overflow:hidden"><table><thead><tr><th>Record</th><th>Date and time</th><th>Bill</th><th>Customer</th><th>Type</th><th class="right">Value</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="empty">No returns or exchanges yet.</td></tr>'}</tbody></table></div>
+      </div><div>${sel ? retDetail(sel) : '<div class="card empty">Pick a record to see it, or find a bill above to start a new one.</div>'}</div></div>`;
+  }
+
+  function retDetail(x) {
+    return `<div class="card billcard">
+      <div class="row between"><h2>${esc(x.ref)}</h2><span class="pill ${x.type === 'exchange' ? 'exc' : 'ret'}">${x.type === 'exchange' ? 'Exchange' : 'Return'}</span></div>
+      <div class="muted small" style="margin:4px 0 10px">${when(x.createdAt)} &middot; done by ${esc(x.cashier)} &middot; approved by ${esc(x.approvedBy)}<br>Bill ${esc(x.invoice)}${x.newInvoice ? ' &rarr; new bill ' + esc(x.newInvoice) : ''}${x.customerName ? ' &middot; ' + esc(x.customerName) : ''}</div>
+      <table>${x.lines.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${l.qty} piece${l.qty === 1 ? '' : 's'} &middot; ${l.restock ? 'back in stock' : 'not put back in stock'}</div></td><td class="right num">${money(l.amount)}</td></tr>`).join('')}</table>
+      <div style="margin-top:8px">
+        <div class="sum" style="font-size:18px;font-weight:700"><span>Return value</span><span class="num">${money(x.value)}</span></div>
+        ${x.credit > 0 ? `<div class="sum muted"><span>Used for new goods</span><span class="num">${money(x.credit)}</span></div>` : ''}
+        ${x.toUdhaar > 0 ? `<div class="sum muted"><span>Taken off udhaar</span><span class="num">${money(x.toUdhaar)}</span></div>` : ''}
+        ${x.cashOut > 0 ? `<div class="sum muted"><span>Given back by ${esc(x.method)}</span><span class="num">${money(x.cashOut)}</span></div>` : ''}
+        <div class="hint" style="margin-top:8px">Reason: ${esc(x.reason)}</div>
+      </div>
+      <div class="row wrap" style="margin-top:12px"><button class="btn primary" data-act="printReturnSlip" data-id="${x.id}">Print slip</button>
+        <button class="btn" data-act="openBillFromRet" data-id="${x.billId}">Open the bill</button></div></div>`;
+  }
+
+  const RET_REASONS = ['Size problem', 'Colour or design', 'Damaged', 'Changed mind', 'Other'];
+  function retCalc(m) {
+    let value = 0;
+    m.info.lines.forEach((l) => { value += l.refund[Math.min(m.qtys[l.idx] || 0, l.left)] || 0; });
+    const toU = Math.min(value, m.info.udhaarRoom);
+    const avail = value - toU;
+    let newTotal = 0;
+    m.newLines.forEach((n) => { const x = S.suits.find((z) => z.id === n.suitId); if (x) newTotal += x.price * n.qty; });
+    const exch = m.mode === 'exchange';
+    return { value, toU, avail, newTotal, exch, pay: exch ? Math.max(0, newTotal - avail) : 0, back: exch ? Math.max(0, avail - newTotal) : avail };
+  }
+
+  function retWizard(m) {
+    const c = retCalc(m);
+    const methods = S.settings.paymentMethods;
+    const chips = (cur, act) => `<div class="chips">${methods.map((x) => `<button class="chip ${cur === x ? 'on' : ''}" data-act="${act}" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
+    const lines = m.info.lines.map((l) => `<div class="rline ${l.left === 0 ? 'off' : ''}"><div><b>${esc(l.name)}</b><div class="muted small">Bought ${l.qty} x ${money(l.price)}${l.returned ? ' &middot; ' + l.returned + ' already returned' : ''}</div></div>
+      <div class="num muted small">${(m.qtys[l.idx] || 0) > 0 ? money(l.refund[m.qtys[l.idx]]) : ''}</div>
+      ${l.left === 0 ? '<span class="pill ret">Returned</span>' : `<div class="stepper"><button data-act="retQty" data-idx="${l.idx}" data-d="-1" aria-label="Less">&minus;</button><span>${m.qtys[l.idx] || 0}</span><button data-act="retQty" data-idx="${l.idx}" data-d="1" aria-label="More">+</button></div>`}</div>`).join('');
+    const q = m.newQ.trim().toLowerCase();
+    const picks = c.exch && q ? S.suits.filter((x) => x.active !== false && (stockOf(x) === null || stockOf(x) > 0) && x.name.toLowerCase().includes(q)).slice(0, 12) : [];
+    const newRows = m.newLines.map((n) => { const x = S.suits.find((z) => z.id === n.suitId); return x ? `<div class="rline"><div><b>${esc(x.name)}</b><div class="muted small">${money(x.price)} each</div></div><div class="num muted small">${money(x.price * n.qty)}</div><div class="stepper"><button data-act="retNewQty" data-id="${x.id}" data-d="-1">&minus;</button><span>${n.qty}</span><button data-act="retNewQty" data-id="${x.id}" data-d="1">+</button></div></div>` : ''; }).join('');
+    return `<div class="overlay"><div class="dialog xl" role="dialog" aria-label="Return or exchange"><div class="row between"><h2>Return / Exchange &middot; Bill ${esc(m.info.bill.invoice)}</h2><span class="pill ${c.exch ? 'exc' : 'ret'}">${c.exch ? 'Exchange' : 'Return'}</span></div>
+      <div class="rw"><div>
+        <h3>1. What is coming back</h3>${lines}
+        <h3 style="margin-top:14px">2. Why</h3><div class="chips">${RET_REASONS.map((x) => `<button class="chip ${m.reason === x ? 'on' : ''}" data-act="retReason" data-v="${x}">${x}</button>`).join('')}</div>
+        ${m.reason === 'Other' ? `<input id="r-why" type="text" data-bind="modal.reasonText" value="${esc(m.reasonText)}" placeholder="Write the reason" style="margin-top:8px">` : ''}
+        <label style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" data-bind="modal.restock" ${m.restock ? 'checked' : ''}> Put the cloth back in stock</label>
+        <div class="muted small" style="margin-top:2px">Untick it if the cloth is too damaged to sell again.</div>
+      </div><div>
+        <h3>3. What does the customer want?</h3>
+        <div class="seg"><button class="${c.exch ? '' : 'on'}" data-act="retMode" data-v="return">Money back</button><button class="${c.exch ? 'on' : ''}" data-act="retMode" data-v="exchange">Exchange for other cloth</button></div>
+        ${c.exch ? `<input id="r-find" type="text" data-bind="modal.newQ" data-rerender="1" value="${esc(m.newQ)}" placeholder="Type the new suit name" style="margin-top:10px">
+          ${picks.length ? `<div class="rpick">${picks.map((x) => `<button data-act="retNewAdd" data-id="${x.id}"><span>${esc(x.name)}</span><span class="num">${money(x.price)}</span></button>`).join('')}</div>` : ''}${newRows}` : ''}
+        <div class="rsum">
+          <div class="sum"><span class="muted">Return value</span><span class="num"><b>${money(c.value)}</b></span></div>
+          ${c.toU > 0 ? `<div class="sum"><span class="muted">Taken off udhaar</span><span class="num">-${money(c.toU)}</span></div>` : ''}
+          ${c.exch ? `<div class="sum"><span class="muted">New goods</span><span class="num">${money(c.newTotal)}</span></div>` : ''}
+          ${c.pay > 0 ? `<div class="muted small" style="margin-top:6px">Customer pays</div><div class="big pay num">${money(c.pay)}</div>` : `<div class="muted small" style="margin-top:6px">${c.back > 0 ? 'Give back to the customer' : 'Nothing to pay either way'}</div><div class="big num">${money(c.back)}</div>`}
+        </div>
+        ${c.pay > 0 ? `<div style="margin-top:10px"><label class="field">Customer pays by</label>${chips(m.payMethod, 'retPayM')}${isCash(m.payMethod) ? `<input id="r-recv" type="text" inputmode="numeric" data-kind="digits" data-bind="modal.received" value="${esc(m.received)}" placeholder="Amount received" style="margin-top:8px">` : ''}</div>` : ''}
+        ${c.back > 0 ? `<div style="margin-top:10px"><label class="field">Money given back by</label>${chips(m.refundMethod, 'retRefM')}</div>` : ''}
+        <div style="margin-top:12px"><label class="field" for="r-secret">Owner password or PIN (the owner approves every return)</label>${pwInput('r-secret', 'modal.secret', m.secret || '', { enter: 'retSubmit' })}</div>
+      </div></div>
+      <div class="err">${esc(m.error)}</div>
+      <div class="row" style="margin-top:8px"><button class="btn" data-act="modalCancel">Cancel</button><button class="btn primary grow" data-act="retSubmit" ${m.busy ? 'disabled' : ''}>${c.exch ? 'Complete exchange' : 'Complete return'}</button></div></div></div>`;
+  }
+
+  function retDoneHtml(m) {
+    const r = m.res.record;
+    return `<div class="overlay"><div class="dialog" role="dialog" aria-label="Done"><h2>${esc(r.ref)} saved</h2><div class="stack">
+      <div class="sum total"><span>Return value</span><span class="num">${money(r.value)}</span></div>
+      ${r.cashOut > 0 ? `<div class="big-change num">Give back: ${money(r.cashOut)}</div><div class="muted small right">by ${esc(r.method)}</div>` : ''}
+      ${m.res.newBill ? `<div class="muted">New bill ${esc(m.res.newBill.invoice)}${m.res.newBill.paid > 0 ? ' &middot; customer pays ' + money(m.res.newBill.paid) : ' &middot; nothing more to pay'}</div>` : ''}
+      <div class="row wrap"><button class="btn" data-act="printReturnSlip" data-id="${r.id}">Print slip</button>${m.res.newBill ? `<button class="btn" data-act="printNewBill" data-id="${m.res.newBill.id}">Print new bill</button>` : ''}</div>
+      <button class="btn primary" data-act="retDone" data-autofocus="1">Done</button></div></div></div>`;
   }
 
   // ----- inventory: the suits, their prices, costs and how many are in the shop -----
@@ -918,8 +1039,7 @@
         <div class="row"><div class="field-wrap"><label class="field" for="f-ph">Phone</label><input id="f-ph" type="text" data-bind="form.phone" value="${esc(f.phone)}"></div>
           <div class="field-wrap"><label class="field" for="f-wa">WhatsApp number</label><input id="f-wa" type="text" data-bind="form.whatsapp" value="${esc(f.whatsapp)}"></div></div>
         <div><label class="field" for="f-ft">Thank-you line at the bottom of the receipt</label><input id="f-ft" type="text" data-bind="form.footer" value="${esc(f.footer)}"></div>
-        <div class="row"><div class="field-wrap"><label class="field" for="f-ex">Exchange line (printed under it)</label><input id="f-ex" type="text" data-bind="form.exchangeNote" value="${esc(f.exchangeNote)}"></div>
-          <div style="width:150px"><label class="field" for="f-inv">Invoice letters</label><input id="f-inv" type="text" data-bind="form.invoicePrefix" value="${esc(f.invoicePrefix)}" maxlength="4" placeholder="BS"></div></div>
+        <div class="row"><div style="width:150px"><label class="field" for="f-inv">Invoice letters</label><input id="f-inv" type="text" data-bind="form.invoicePrefix" value="${esc(f.invoicePrefix)}" maxlength="4" placeholder="BS"></div></div>
         ${img('logo', 'Logo')}${img('qr', 'WhatsApp QR')}
         <div><button class="btn primary" data-act="saveShop">Save shop details</button></div></div></div>
 
@@ -1083,6 +1203,8 @@
         <div class="err">${esc(m.error)}</div>
         <div class="row"><button class="btn" data-act="modalCancel">${m.result ? 'Close' : 'Cancel'}</button><button class="btn primary grow" data-act="modalOk">Add to the price list</button></div></div></div></div>`;
     }
+    if (m.type === 'return') return retWizard(m);
+    if (m.type === 'retdone') return retDoneHtml(m);
     if (m.type === 'cancel') {
       return `<div class="overlay"><div class="dialog"><h2>Cancel bill ${pad4(m.no)}?</h2><div class="stack">
         <div class="muted small">The bill stays in the records, marked cancelled, and is taken out of the sales totals.</div>
@@ -1156,7 +1278,7 @@
     let html;
     if (!S.user) html = viewLogin();
     else {
-      const views = { dashboard: viewDashboard, ledger: viewLedger, billing: viewBilling, bills: viewBills, inventory: viewInventory, udhaar: viewUdhaar, profit: viewProfit, sales: viewSales, settings: viewSettings };
+      const views = { dashboard: viewDashboard, ledger: viewLedger, billing: viewBilling, bills: viewBills, returns: viewReturns, inventory: viewInventory, udhaar: viewUdhaar, profit: viewProfit, sales: viewSales, settings: viewSettings };
       html = shell(views[S.view]());
     }
     html += modalHtml();
@@ -1434,6 +1556,51 @@
     },
     pasteList() { S.modal = { type: 'paste', text: '', result: null, error: '' }; render(); },
 
+    async returnStart(el) {
+      const info = await call('returnableBill', Number(el.dataset.id));
+      S.suits = await call('listSuits', {});
+      const open = info.lines.filter((l) => l.left > 0);
+      const methods = S.settings.paymentMethods;
+      S.showPw = {};
+      S.modal = { type: 'return', info, qtys: open.length === 1 && open[0].left > 0 ? { [open[0].idx]: 1 } : {}, reason: '', reasonText: '', mode: 'return', restock: true, refundMethod: methods[0], payMethod: methods[0], received: '', newLines: [], newQ: '', secret: '', uid: uuid(), error: '', busy: false };
+      render();
+    },
+    retQty(el) { const m = S.modal; const l = m.info.lines[Number(el.dataset.idx)]; m.qtys[l.idx] = Math.max(0, Math.min(l.left, (m.qtys[l.idx] || 0) + Number(el.dataset.d))); render(); },
+    retReason(el) { S.modal.reason = el.dataset.v; render(); },
+    retMode(el) { S.modal.mode = el.dataset.v; render(); },
+    retPayM(el) { S.modal.payMethod = el.dataset.v; render(); },
+    retRefM(el) { S.modal.refundMethod = el.dataset.v; render(); },
+    retNewAdd(el) { const m = S.modal; const id = Number(el.dataset.id); const n = m.newLines.find((x) => x.suitId === id); if (n) n.qty += 1; else m.newLines.push({ suitId: id, qty: 1 }); m.newQ = ''; render(); },
+    retNewQty(el) { const m = S.modal; const id = Number(el.dataset.id); const n = m.newLines.find((x) => x.suitId === id); if (!n) return; n.qty += Number(el.dataset.d); if (n.qty < 1) m.newLines = m.newLines.filter((x) => x !== n); render(); },
+    async retSubmit() {
+      const m = S.modal;
+      if (!m || m.busy) return;
+      const c = retCalc(m);
+      const items = m.info.lines.filter((l) => (m.qtys[l.idx] || 0) > 0).map((l) => ({ lineIndex: l.idx, qty: m.qtys[l.idx] }));
+      const fail = (t) => { m.error = t; render(); };
+      if (!items.length) return fail('Choose what is coming back.');
+      const reason = m.reason === 'Other' ? m.reasonText.trim() : m.reason;
+      if (!reason) return fail('Choose or write the reason.');
+      if (c.exch && !m.newLines.length) return fail('Choose the new cloth, or switch to Money back.');
+      if (!m.secret) return fail('The owner must approve: enter the owner password or PIN.');
+      const payload = { uid: m.uid, billId: m.info.bill.id, items, reason, restock: m.restock, refundMethod: m.refundMethod, secret: m.secret };
+      if (c.exch) payload.exchange = { lines: m.newLines.map((n) => ({ suitId: n.suitId, qty: n.qty })), method: c.pay > 0 ? m.payMethod : undefined, received: c.pay > 0 && isCash(m.payMethod) ? (m.received === '' ? '' : Number(m.received)) : undefined };
+      m.busy = true; m.error = ''; render();
+      try {
+        const res = await call('createReturn', payload);
+        S.modal = { type: 'retdone', res };
+        S.suits = await call('listSuits', {});
+        if (S.view === 'returns') { S.ret.found = null; await loadReturns(); S.ret.sel = res.record.id; }
+        if (S.view === 'bills') await loadBills();
+        render();
+      } catch (e) { m.busy = false; m.secret = ''; m.error = e.message; render(); }
+    },
+    retDone() { S.modal = null; render(); },
+    async retFind() { S.ret.found = await call('searchBills', { text: S.ret.find, status: 'paid', limit: 8 }); render(); },
+    pickReturn(el) { S.ret.sel = Number(el.dataset.id); render(); },
+    async printReturnSlip(el) { await call('printReturn', Number(el.dataset.id)); toast('Sent to the printer.'); },
+    async printNewBill(el) { await call('printBill', Number(el.dataset.id)); toast('Sent to the printer.'); },
+    async openBillFromRet(el) { S.bills.sel = Number(el.dataset.id); S.bills.text = ''; S.bills.from = ''; S.bills.to = ''; S.bills.state = ''; await go('bills'); },
     modalCancel() { S.modal = null; render(); },
     async modalOk() {
       const m = S.modal;
@@ -1531,7 +1698,7 @@
 
     async saveShop() {
       const f = S.form;
-      S.settings = await call('saveSettings', { shopName: f.shopName, address: f.address, phone: f.phone, whatsapp: f.whatsapp, footer: f.footer, exchangeNote: f.exchangeNote, invoicePrefix: f.invoicePrefix });
+      S.settings = await call('saveSettings', { shopName: f.shopName, address: f.address, phone: f.phone, whatsapp: f.whatsapp, footer: f.footer, invoicePrefix: f.invoicePrefix });
       S.form.invoicePrefix = S.settings.invoicePrefix;
       toast('Saved.'); render();
     },
@@ -1620,6 +1787,7 @@
     setPath(S, el.dataset.bind, v);
     if (el.dataset.rerender) render();
     if (el.dataset.bills) loadBillsSoon();
+    if (el.dataset.retq) loadReturnsSoon();
     if (el.dataset.sales && S.reveal.on) safe(async () => { await loadSales(); render(); });
     if (el.dataset.clearday) S.profit.day = '';
     if (el.dataset.profit && S.reveal.on) safe(async () => { await loadProfit(); render(); });
